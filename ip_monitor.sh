@@ -45,62 +45,89 @@ query_network_priority() {
     fi
 }
 
-# 函数：检测NAT类型并返回详细信息
 detect_nat_type() {
     local public_ip=$1
     local local_ip=$2
     local stun_raw_output=""
+    local primary_line=""
+    local return_value=""
     
     # 检查是否安装了stun或stunclient工具
     if command -v stun > /dev/null 2>&1; then
         stun_raw_output=$(stun $STUN_SERVER:$STUN_PORT 2>&1)
-        # 检查stun命令是否成功执行（通过检查输出是否包含Primary:行）
+        # 提取Primary行
         primary_line=$(echo "$stun_raw_output" | grep -i "primary:" | head -n 1)
-        if [ -z "$primary_line" ]; then
+        # 提取返回值
+        return_value=$(echo "$stun_raw_output" | grep -i "return value is" | head -n 1 | awk '{print $NF}')
+        
+        if [ -z "$primary_line" ] && [ -z "$return_value" ]; then
             # 命令执行失败，返回错误信息
-            echo "Error|NAT类型检测失败|命令执行错误: $stun_raw_output"
+            echo "Error|NAT类型检测失败|命令执行错误: $stun_raw_output|"
             return
         fi
     elif command -v stunclient > /dev/null 2>&1; then
         stun_raw_output=$(stunclient --mode full $STUN_SERVER $STUN_PORT 2>&1)
-        # 检查stunclient命令是否成功执行（通过检查输出是否包含Primary:行）
+        # 提取Primary行
         primary_line=$(echo "$stun_raw_output" | grep -i "primary:" | head -n 1)
-        if [ -z "$primary_line" ]; then
+        # 提取返回值
+        return_value=$(echo "$stun_raw_output" | grep -i "return value is" | head -n 1 | awk '{print $NF}')
+        
+        if [ -z "$primary_line" ] && [ -z "$return_value" ]; then
             # 命令执行失败，返回错误信息
-            echo "Error|NAT类型检测失败|命令执行错误: $stun_raw_output"
+            echo "Error|NAT类型检测失败|命令执行错误: $stun_raw_output|"
             return
         fi
     else
         # 如果没有stun工具，尝试使用公网IP和本地IP估算NAT类型
         # 这是一个简化的方法，实际NAT类型需要通过STUN协议检测
         if [ -n "$public_ip" ] && [ -n "$local_ip" ] && [ "$public_ip" == "$local_ip" ]; then
-            echo "Open Internet|尊贵的公网 IP 用户|"
+            echo "Open Internet|尊贵的公网 IP 用户||0x000001"
         else
             # 否则默认为NAT3
-            echo "NAT3|Port Restricted Cone NAT (端口受限锥形)|"
+            echo "NAT3|Port Restricted Cone NAT (端口受限锥形)||"
         fi
         return
     fi
     
-    # Primary行已经在上面提取过了
-    
-    # 解析stun输出，判断NAT类型（不使用echo输出，只进行匹配）
-    if [[ "$primary_line" =~ [Ii]ndependent[[:space:]]+[Mm]apping ]] && [[ "$primary_line" =~ [Ii]ndependent[[:space:]]+[Ff]ilter ]]; then
-        # NAT1: Independent Mapping, Independent Filter
-        echo "NAT1|FullCone NAT (全锥形)|$primary_line"
-    elif [[ "$primary_line" =~ [Ii]ndependent[[:space:]]+[Mm]apping ]] && [[ "$primary_line" =~ [Aa]ddress[-][Dd]ependent[[:space:]]+[Ff]ilter ]]; then
-        # NAT2: Independent Mapping, Address-Dependent Filter
-        echo "NAT2|Restricted Cone NAT (受限锥形)|$primary_line"
-    elif [[ "$primary_line" =~ [Ii]ndependent[[:space:]]+[Mm]apping ]] && [[ "$primary_line" =~ [Aa]ddress[[:space:]]+and[[:space:]]+[Pp]ort[-][Dd]ependent[[:space:]]+[Ff]ilter ]]; then
-        # NAT3: Independent Mapping, Address and Port-Dependent Filter
-        echo "NAT3|Port Restricted Cone NAT (端口受限锥形)|$primary_line"
-    elif [[ "$primary_line" =~ [Aa]ddress[[:space:]]+and[[:space:]]+[Pp]ort[-][Dd]ependent[[:space:]]+[Mm]apping ]]; then
-        # NAT4: Address and Port-Dependent Mapping
-        echo "NAT4|Symmetric NAT (对称形)|$primary_line"
-    else
-        # 所有匹配都失败，使用默认值
-        echo "NAT3|Port Restricted Cone NAT (端口受限锥形)|$primary_line"
-    fi
+    # 根据返回值判断NAT类型
+    case "$return_value" in
+        "0x000001")
+            echo "Open Internet|尊贵的公网 IP 用户|$primary_line|$return_value"
+            ;;
+        "0x000002")
+            echo "NAT1|FullCone NAT (全锥形)|$primary_line|$return_value"
+            ;;
+        "0x000003")
+            echo "NAT2|Restricted Cone NAT (受限锥形)|$primary_line|$return_value"
+            ;;
+        "0x000004")
+            echo "NAT3|Port Restricted Cone NAT (端口受限锥形)|$primary_line|$return_value"
+            ;;
+        "0x000005")
+            echo "NAT4|Symmetric NAT (对称形)|$primary_line|$return_value"
+            ;;
+        "0x00000b")
+            echo "Firewall|防火墙阻挡|$primary_line|$return_value"
+            ;;
+        "0x000019"|"0x00001c")
+            echo "Blocked|无法连接STUN服务器|$primary_line|$return_value"
+            ;;
+        *)
+            # 如果没有返回值，根据Primary行判断
+            if [[ "$primary_line" =~ [Ii]ndependent[[:space:]]+[Mm]apping ]] && [[ "$primary_line" =~ [Ii]ndependent[[:space:]]+[Ff]ilter ]]; then
+                echo "NAT1|FullCone NAT (全锥形)|$primary_line|$return_value"
+            elif [[ "$primary_line" =~ [Ii]ndependent[[:space:]]+[Mm]apping ]] && [[ "$primary_line" =~ [Aa]ddress[[:space:]]+[Dd]ependent[[:space:]]+[Ff]ilter ]]; then
+                echo "NAT2|Restricted Cone NAT (受限锥形)|$primary_line|$return_value"
+            elif [[ "$primary_line" =~ [Ii]ndependent[[:space:]]+[Mm]apping ]] && [[ "$primary_line" =~ [Pp]ort[[:space:]]+[Dd]ependent[[:space:]]+[Ff]ilter ]]; then
+                echo "NAT3|Port Restricted Cone NAT (端口受限锥形)|$primary_line|$return_value"
+            elif [[ "$primary_line" =~ [Dd]ependent[[:space:]]+[Mm]apping ]]; then
+                echo "NAT4|Symmetric NAT (对称形)|$primary_line|$return_value"
+            else
+                # 所有匹配都失败，使用默认值
+                echo "NAT3|Port Restricted Cone NAT (端口受限锥形)|$primary_line|$return_value"
+            fi
+            ;;
+    esac
 }
 
 # 函数：读取上次的IP和NAT信息
